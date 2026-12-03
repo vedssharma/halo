@@ -18,6 +18,7 @@ MAX_PERMUTED_COLUMNS = 5
 _SQL_BLOCK = re.compile(r"```sql\s*\n?(.*?)```", re.DOTALL | re.IGNORECASE)
 _NUMBER = re.compile(r"^-?\d+(\.\d+)?$")  # a number formatted as text, e.g. printf('%.2f', x)
 _ANY_BLOCK = re.compile(r"```[a-zA-Z]*\s*\n?(.*?)```", re.DOTALL)
+_QUERY_START = re.compile(r"(?is)^(\s*(--[^\n]*(\n|$)|/\*.*?\*/))*\s*(select|with)\b")  # after any comments
 
 Status = Literal["match", "mismatch", "error", "timeout", "no_sql"]
 
@@ -37,7 +38,7 @@ def extract_sql(text: str | None) -> str | None:
     blocks = _SQL_BLOCK.findall(text) or _ANY_BLOCK.findall(text)
     candidate = blocks[-1] if blocks else text
     candidate = candidate.strip().rstrip(";").strip()
-    if not re.match(r"(?is)^(--[^\n]*\n\s*)*(select|with)\b", candidate):
+    if not _QUERY_START.match(candidate):
         return None
     return candidate
 

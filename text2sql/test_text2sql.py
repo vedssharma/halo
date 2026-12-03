@@ -38,7 +38,7 @@ def test_same_seed_builds_the_same_database(tmp_path):
 
 
 def test_every_template_is_used_and_every_reference_scores_one():
-    rows = build_split("train", 24, 12, 0) + build_split("eval", 8, 12, 1_000_000)
+    rows = build_split("train", 48, 12, 0) + build_split("eval", 16, 12, 1_000_000)
     assert {r["template"] for r in rows} == set(TEMPLATES)
     for row in rows:
         verdict = score(db_path_of(row), row["sql"], row["ordered"], fenced(row["sql"]))
@@ -115,6 +115,8 @@ def test_extract_sql():
     assert extract_sql("first ```sql\nSELECT 1\n``` then ```sql\nSELECT 2\n```") == "SELECT 2"
     assert extract_sql("```\nselect 3\n```") == "select 3"
     assert extract_sql("SELECT 4") == "SELECT 4"
+    assert extract_sql("```sql\n/* why */\n-- how\nSELECT 5\n```") == "/* why */\n-- how\nSELECT 5"
+    assert extract_sql("```sql\n/* SELECT */ DELETE FROM customers\n```") is None
     assert extract_sql("I cannot answer that.") is None
     assert extract_sql("```sql\nDROP TABLE customers\n```") is None
     assert extract_sql(None) is None

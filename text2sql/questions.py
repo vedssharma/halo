@@ -26,7 +26,7 @@ class Question:
 Template = Callable[[random.Random, Domain, sqlite3.Connection], Question | None]
 TEMPLATES: dict[str, Template] = {}
 WEIGHTS: dict[str, float] = {}
-HARD_WEIGHT = 2.0  # multi-step analytics questions, drawn twice as often as the basic ones
+HARD_WEIGHT = 3.0  # multi-step analytics questions, where the base model fails, drawn 3x as often as basic ones
 
 
 def template(fn: Template | None = None, *, weight: float = 1.0):
@@ -731,6 +731,143 @@ def share_of_children_per_parent(rng, domain, conn):
         f"to 2 decimal places, highest first, breaking ties by {name.label} alphabetically."
     )
     return Question("share_of_children_per_parent", question, sql, True)
+
+
+@template(weight=HARD_WEIGHT)
+def average_total_including_zero(rng, domain, conn):
+    options = [(p, c, fk) for p, c, fk in _parent_child_pairs(domain) if c.by_role("money")]
+    if not options:
+        return None
+    parent, child, fk = rng.choice(options)
+    money = rng.choice(child.by_role("money"))
+    sql = (
+        f"SELECT ROUND(AVG(COALESCE(t.total, 0)) / 100.0, 2) FROM {parent.name} p LEFT JOIN (SELECT {fk.name}, "
+        f"SUM({money.name}) AS total FROM {child.name} GROUP BY {fk.name}) t ON t.{fk.name} = p.{parent.pk.name}"
+    )
+    question = (
+        f"What is the average {_total(money)} in dollars per {parent.singular}, where each {parent.singular}'s "
+        f"figure sums its {child.plural} and {parent.plural} with no {child.plural} count as 0? Round to 2 decimal "
+        f"places."
+    )
+    return Question("average_total_including_zero", question, sql, False)
+
+
+@template(weight=HARD_WEIGHT)
+def peak_month(rng, domain, conn):
+    table = _pick(rng, _fact_tables(domain))
+    if not table:
+        return None
+    date = rng.choice(table.by_role("date"))
+    year = rng.choice(_years(conn, table, date))
+    sql = (
+        f"SELECT strftime('%Y-%m', {date.name}) AS month, COUNT(*) AS n FROM {table.name} "
+        f"WHERE strftime('%Y', {date.name}) = '{year}' GROUP BY month ORDER BY n DESC LIMIT 1"
+    )
+    top = _rows(conn, sql.replace(" LIMIT 1", " LIMIT 2"))
+    if len(top) == 2 and top[0][1] == top[1][1]:
+        return None  # a tie for the peak has no single answer
+    question = (
+        f"In which month of {year} were there the most {table.plural}, by {date.label}? Return the month as YYYY-MM "
+        f"and the number of {table.plural} in it."
+    )
+    return Question("peak_month", question, sql, False)
+
+
+@template(weight=HARD_WEIGHT)
+def year_over_year_change(rng, domain, conn):
+    options = [(t, c, d) for t in _fact_tables(domain) for c in t.by_role("category") for d in t.by_role("date")]
+    if not options:
+        return None
+    table, group, date = rng.choice(options)
+    years = _years(conn, table, date)
+    if len(years) < 2:
+        return None
+    first = rng.choice(years[:-1])
+    second = str(int(first) + 1)
+    if second not in years:
+        return None
+    count = "SUM(CASE WHEN strftime('%Y', {}) = '{}' THEN 1 ELSE 0 END)"
+    before, after = count.format(date.name, first), count.format(date.name, second)
+    if _rows(conn, f"SELECT MIN(c) FROM (SELECT {before} AS c FROM {table.name} GROUP BY {group.name})")[0][0] == 0:
+        return None  # a group with none in the first year has no percentage change
+    sql = (
+        f"SELECT {group.name}, {before}, {after}, ROUND(100.0 * ({after} - {before}) / {before}, 2) "
+        f"FROM {table.name} GROUP BY {group.name} ORDER BY {group.name}"
+    )
+    question = (
+        f"For each {group.label}, compare the number of {table.plural} with {_a(date.label)} in {first} with the "
+        f"number in {second}. Return the {group.label}, the {first} count, the {second} count and the percentage "
+        f"change from {first} to {second} rounded to 2 decimal places, ordered by {group.label} alphabetically."
+    )
+    return Question("year_over_year_change", question, sql, True)
+
+
+@template(weight=HARD_WEIGHT)
+def rolling_average(rng, domain, conn):
+    table = _pick(rng, _fact_tables(domain))
+    if not table:
+        return None
+    date = rng.choice(table.by_role("date"))
+    year = rng.choice(_years(conn, table, date))
+    money = _pick(rng, table.by_role("money")) if rng.random() < 0.5 else None
+    what, scale = _monthly_what(table, money)
+    sql = (
+        f"{_monthly_totals(table, date, year, money)} SELECT month, ROUND(AVG(total) OVER (ORDER BY month ROWS "
+        f"BETWEEN 2 PRECEDING AND CURRENT ROW){scale}, 2) FROM m ORDER BY month"
+    )
+    question = (
+        f"Compute {what} for each month of {year} that has any, by {date.label}, then a 3-month rolling average: for "
+        f"each of those months, the average of its figure and the figures of up to two preceding months in that "
+        f"list. Return the month as YYYY-MM and the rolling average rounded to 2 decimal places, in chronological "
+        f"order."
+    )
+    return Question("rolling_average", question, sql, True)
+
+
+@template(weight=HARD_WEIGHT)
+def retention(rng, domain, conn):
+    options = [(p, c, fk) for p, c, fk in _parent_child_pairs(domain) if c.by_role("date")]
+    if not options:
+        return None
+    parent, child, fk = rng.choice(options)
+    date = rng.choice(child.by_role("date"))
+    years = _years(conn, child, date)
+    first = rng.choice(years[:-1]) if len(years) > 1 else None
+    if not first or str(int(first) + 1) not in years:
+        return None
+    second = str(int(first) + 1)
+    sql = (
+        f"SELECT ROUND(100.0 * SUM(EXISTS (SELECT 1 FROM {child.name} b WHERE b.{fk.name} = a.{fk.name} AND "
+        f"strftime('%Y', b.{date.name}) = '{second}')) / COUNT(*), 2) FROM (SELECT DISTINCT {fk.name} FROM "
+        f"{child.name} WHERE strftime('%Y', {date.name}) = '{first}') a"
+    )
+    question = (
+        f"Of the {parent.plural} that have at least one {child.singular} with {_a(date.label)} in {first}, what "
+        f"percentage also have at least one with {_a(date.label)} in {second}? Round to 2 decimal places."
+    )
+    return Question("retention", question, sql, False)
+
+
+@template(weight=HARD_WEIGHT)
+def median_value(rng, domain, conn):
+    options = [(t, c) for t in domain.tables if _measures(t) for c in t.by_role("category")]
+    if not options:
+        return None
+    table, group = rng.choice(options)
+    measure = rng.choice(_measures(table))
+    value = rng.choice(_existing(conn, table, group))
+    scope = f"FROM {table.name} WHERE {group.name} = '{value}' AND {measure.name} IS NOT NULL"
+    count = f"(SELECT COUNT(*) {scope})"
+    sql = (
+        f"SELECT ROUND(AVG({_value(measure)}), 2) FROM (SELECT {measure.name} {scope} ORDER BY {measure.name} "
+        f"LIMIT 2 - {count} % 2 OFFSET ({count} - 1) / 2)"
+    )
+    question = (
+        f"What is the median {_label(measure)} of {table.plural} with {_a(group.label)} of '{value}'? Ignore "
+        f"{table.plural} with no {measure.label}; with an even number of values, the median is the average of the "
+        f"two middle ones. Round to 2 decimal places."
+    )
+    return Question("median_value", question, sql, False)
 
 
 def generate_questions(
