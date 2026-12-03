@@ -63,6 +63,8 @@ def retail_db() -> Path:
 def test_column_order_and_number_types_do_not_matter():
     assert results_match([("a", 3)], [(3.0, "a")], ordered=False)
     assert results_match([(1.236,)], [(1.23,)], ordered=False) is False
+    assert results_match([("x", 6304.4)], [("x", "6304.40")], ordered=False)  # printf('%.2f', ...) gives text
+    assert not results_match([("6304.40",)], [("6304.41",)], ordered=False)
     assert results_match([(1.23,)], [(1.2300000001,)], ordered=False)
 
 

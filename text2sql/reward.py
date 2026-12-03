@@ -1,7 +1,7 @@
 """The execution-match reward: run the model's query read-only and compare its result with the reference query's.
 
-Numbers compare at 2 decimal places, since every question that returns a fraction asks for that rounding, and an
-integer equals the same float. Row order counts only when the question asks for an order. Columns may come in any
+Numbers compare at 2 decimal places, since every question that returns a fraction asks for that rounding; an
+integer equals the same float, and a number formatted as text equals the number. Row order counts only when the question asks for an order. Columns may come in any
 order, as long as there are exactly as many as the reference returns."""
 
 import itertools
@@ -16,6 +16,7 @@ QUERY_SECONDS = 3.0
 MAX_ROWS = 10_000
 MAX_PERMUTED_COLUMNS = 5
 _SQL_BLOCK = re.compile(r"```sql\s*\n?(.*?)```", re.DOTALL | re.IGNORECASE)
+_NUMBER = re.compile(r"^-?\d+(\.\d+)?$")  # a number formatted as text, e.g. printf('%.2f', x)
 _ANY_BLOCK = re.compile(r"```[a-zA-Z]*\s*\n?(.*?)```", re.DOTALL)
 
 Status = Literal["match", "mismatch", "error", "timeout", "no_sql"]
@@ -66,11 +67,14 @@ def execute(db_path: Path, sql: str, seconds: float = QUERY_SECONDS) -> list[tup
 
 
 def _normalize(value):
+    if isinstance(value, str):
+        value = value.strip()
+        if not _NUMBER.match(value):
+            return value
+        value = float(value)
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         rounded = round(float(value), 2)
         return 0.0 if rounded == 0 else rounded
-    if isinstance(value, str):
-        return value.strip()
     return value
 
 

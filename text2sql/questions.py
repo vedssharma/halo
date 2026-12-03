@@ -25,11 +25,19 @@ class Question:
 
 Template = Callable[[random.Random, Domain, sqlite3.Connection], Question | None]
 TEMPLATES: dict[str, Template] = {}
+WEIGHTS: dict[str, float] = {}
+HARD_WEIGHT = 2.0  # multi-step analytics questions, drawn twice as often as the basic ones
 
 
-def template(fn: Template) -> Template:
-    TEMPLATES[fn.__name__] = fn
-    return fn
+def template(fn: Template | None = None, *, weight: float = 1.0):
+    """Registers a template; `weight` sets how often generate_questions draws it."""
+
+    def register(fn: Template) -> Template:
+        TEMPLATES[fn.__name__] = fn
+        WEIGHTS[fn.__name__] = weight
+        return fn
+
+    return register(fn) if fn else register
 
 
 def _value(column: Column, alias: str = "") -> str:
@@ -40,6 +48,11 @@ def _value(column: Column, alias: str = "") -> str:
 
 def _label(column: Column) -> str:
     return f"{column.label} in dollars" if column.role == "money" else column.label
+
+
+def _total(column: Column) -> str:
+    """'total fee', but not 'total total charge'."""
+    return f"sum of the {column.label}" if "total" in column.label else f"total {column.label}"
 
 
 def _a(phrase: str) -> str:
@@ -146,7 +159,7 @@ def top_parents_by_total(rng, domain, conn):
         f"ORDER BY total DESC, p.{name.name} LIMIT {k}"
     )
     question = (
-        f"Which {k} {parent.plural} have the highest total {money.label} in dollars across their "
+        f"Which {k} {parent.plural} have the highest {_total(money)} in dollars across their "
         f"{child.plural}{scope}? Return each {parent.singular}'s {name.label} and the total rounded to 2 decimal "
         f"places, from highest to lowest total, breaking ties by {name.label} alphabetically."
     )
@@ -261,7 +274,7 @@ def monthly_breakdown(rng, domain, conn):
         measure = rng.choice(money)
         select, what = (
             f"ROUND(SUM({measure.name}) / 100.0, 2)",
-            f"the total {measure.label} in dollars rounded to 2 decimal places",
+            f"the {_total(measure)} in dollars rounded to 2 decimal places",
         )
     else:
         select, what = "COUNT(*)", f"the number of {table.plural}"
@@ -315,7 +328,7 @@ def through_two_joins(rng, domain, conn):
         group, measure = rng.choice(groups), rng.choice(money)
         sql = f"SELECT t.{group.name}, ROUND(SUM(l.{measure.name}) / 100.0, 2) {joins} GROUP BY t.{group.name} ORDER BY t.{group.name}"
         question = (
-            f"For each {group.label} of {top.plural}, what is the total {measure.label} in dollars of the "
+            f"For each {group.label} of {top.plural}, what is the {_total(measure)} in dollars of the "
             f"{low.plural} that belong to their {mid.plural}? Return the {group.label} and the total rounded to 2 "
             f"decimal places, ordered by {group.label} alphabetically."
         )
@@ -398,16 +411,339 @@ def busiest_category_in_year(rng, domain, conn):
     return Question("busiest_category_in_year", question, sql, False)
 
 
+# --- Multi-step analytics questions ---------------------------------------------------------------------------------
+
+
+def _fact_tables(domain: Domain) -> list[Table]:
+    """Tables that record events: they reference another table and carry a date."""
+    return [t for t in domain.tables if t.fks() and t.by_role("date")]
+
+
+def _monthly_totals(table: Table, date: Column, year: str, money: Column | None) -> str:
+    total = f"SUM({money.name})" if money else "COUNT(*)"
+    return (
+        f"WITH m AS (SELECT strftime('%Y-%m', {date.name}) AS month, {total} AS total FROM {table.name} "
+        f"WHERE strftime('%Y', {date.name}) = '{year}' GROUP BY month)"
+    )
+
+
+def _monthly_what(table: Table, money: Column | None) -> tuple[str, str]:
+    """(what is totalled, how to scale it) for a monthly series."""
+    if money:
+        return f"the {_total(money)} in dollars", " / 100.0"
+    return f"the number of {table.plural}", ""
+
+
+@template(weight=HARD_WEIGHT)
+def top_n_per_group(rng, domain, conn):
+    options = [(t, c) for t in domain.tables if t.name_column() and _measures(t) for c in t.by_role("category")]
+    if not options:
+        return None
+    table, group = rng.choice(options)
+    measure, name, k = rng.choice(_measures(table)), table.name_column(), rng.choice((2, 3))
+    value = f"ROUND({measure.name} / 100.0, 2)" if measure.role == "money" else measure.name
+    sql = (
+        f"SELECT {group.name}, {name.name}, {value} FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY {group.name} "
+        f"ORDER BY {measure.name} DESC, {name.name}) AS rn FROM {table.name} WHERE {measure.name} IS NOT NULL) "
+        f"WHERE rn <= {k} ORDER BY {group.name}, rn"
+    )
+    question = (
+        f"For each {group.label}, list the {k} {table.plural} with the highest {measure.label}. Return the "
+        f"{group.label}, the {name.label} and the {_label(measure)}"
+        f"{' rounded to 2 decimal places' if measure.role == 'money' else ''}, ordered by {group.label} "
+        f"alphabetically and then from highest to lowest {measure.label}, breaking ties by {name.label} "
+        f"alphabetically. Skip {table.plural} with no {measure.label}."
+    )
+    return Question("top_n_per_group", question, sql, True)
+
+
+@template(weight=HARD_WEIGHT)
+def month_over_month(rng, domain, conn):
+    table = _pick(rng, _fact_tables(domain))
+    if not table:
+        return None
+    date = rng.choice(table.by_role("date"))
+    year = rng.choice(_years(conn, table, date))
+    money = _pick(rng, table.by_role("money")) if rng.random() < 0.6 else None
+    what, scale = _monthly_what(table, money)
+    sql = (
+        f"{_monthly_totals(table, date, year, money)} SELECT month, ROUND(total{scale}, 2), "
+        f"ROUND((total - LAG(total) OVER (ORDER BY month)){scale}, 2) FROM m ORDER BY month"
+    )
+    question = (
+        f"Using the {date.label} of {table.plural}, compute {what} for each month of {year} that has any, and the "
+        f"change from the previous such month. Return the month as YYYY-MM, the monthly figure and the change, both "
+        f"rounded to 2 decimal places, in chronological order. The first month's change is NULL."
+    )
+    return Question("month_over_month", question, sql, True)
+
+
+@template(weight=HARD_WEIGHT)
+def running_total(rng, domain, conn):
+    table = _pick(rng, _fact_tables(domain))
+    if not table:
+        return None
+    date = rng.choice(table.by_role("date"))
+    year = rng.choice(_years(conn, table, date))
+    money = _pick(rng, table.by_role("money")) if rng.random() < 0.6 else None
+    what, scale = _monthly_what(table, money)
+    sql = (
+        f"{_monthly_totals(table, date, year, money)} SELECT month, ROUND(SUM(total) OVER (ORDER BY month){scale}, 2) "
+        f"FROM m ORDER BY month"
+    )
+    question = (
+        f"Give a running total of {what} over {year}, by the month of their {date.label}: for each month of {year} "
+        f"that has any, the cumulative figure from the start of {year} through the end of that month. Return the "
+        f"month as YYYY-MM and the cumulative figure rounded to 2 decimal places, in chronological order."
+    )
+    return Question("running_total", question, sql, True)
+
+
+@template(weight=HARD_WEIGHT)
+def all_children_match(rng, domain, conn):
+    options = [(p, c, fk) for p, c, fk in _parent_child_pairs(domain) if c.by_role("category")]
+    if not options:
+        return None
+    parent, child, fk = rng.choice(options)
+    column, name = rng.choice(child.by_role("category")), parent.name_column()
+    value = rng.choice(_existing(conn, child, column))
+    grouped = (
+        f"FROM {parent.name} p JOIN {child.name} c ON c.{fk.name} = p.{parent.pk.name} GROUP BY p.{parent.pk.name} "
+        f"HAVING SUM(c.{column.name} <> '{value}') = 0"
+    )
+    condition = (
+        f"{parent.plural} that have at least one {child.singular}, where every one of their {child.plural} has "
+        f"{_a(column.label)} of '{value}'"
+    )
+    if _rows(conn, f"SELECT COUNT(*) FROM (SELECT 1 {grouped})")[0][0] > MAX_LIST_ROWS:
+        return Question(
+            "all_children_match", f"How many {condition}?", f"SELECT COUNT(*) FROM (SELECT 1 {grouped})", False
+        )
+    sql = f"SELECT p.{name.name} {grouped} ORDER BY p.{name.name}"
+    question = f"List the {name.label} of all {condition}, in alphabetical order."
+    return Question("all_children_match", question, sql, True)
+
+
+@template(weight=HARD_WEIGHT)
+def active_in_two_years(rng, domain, conn):
+    options = [(p, c, fk) for p, c, fk in _parent_child_pairs(domain) if c.by_role("date")]
+    if not options:
+        return None
+    parent, child, fk = rng.choice(options)
+    date = rng.choice(child.by_role("date"))
+    years = _years(conn, child, date)
+    if len(years) < 2:
+        return None
+    first, second = sorted(rng.sample(years, 2))
+    exists = (
+        f"EXISTS (SELECT 1 FROM {child.name} c WHERE c.{fk.name} = p.{parent.pk.name} "
+        f"AND strftime('%Y', c.{date.name}) = '{{}}')"
+    )
+    if rng.random() < 0.5:
+        where, phrase = f"{exists.format(first)} AND {exists.format(second)}", f"in both {first} and {second}"
+    else:
+        where, phrase = f"{exists.format(first)} AND NOT {exists.format(second)}", f"in {first} but none in {second}"
+    sql = f"SELECT COUNT(*) FROM {parent.name} p WHERE {where}"
+    question = f"How many {parent.plural} have {child.plural} with {_a(date.label)} {phrase}?"
+    return Question("active_in_two_years", question, sql, False)
+
+
+@template(weight=HARD_WEIGHT)
+def longest_span(rng, domain, conn):
+    options = [(p, c, fk) for p, c, fk in _parent_child_pairs(domain) if c.by_role("date")]
+    if not options:
+        return None
+    parent, child, fk = rng.choice(options)
+    date, name = rng.choice(child.by_role("date")), parent.name_column()
+    sql = (
+        f"SELECT p.{name.name}, julianday(MAX(c.{date.name})) - julianday(MIN(c.{date.name})) AS span "
+        f"FROM {parent.name} p JOIN {child.name} c ON c.{fk.name} = p.{parent.pk.name} "
+        f"WHERE c.{date.name} IS NOT NULL GROUP BY p.{parent.pk.name} HAVING COUNT(c.{date.name}) >= 2 "
+        f"ORDER BY span DESC, p.{name.name} LIMIT 5"
+    )
+    question = (
+        f"Among {parent.plural} with at least two {child.plural} that have {_a(date.label)}, which 5 have the "
+        f"longest time between the earliest and the latest {date.label} of their {child.plural}? Return the "
+        f"{name.label} and that time in days, longest first, breaking ties by {name.label} alphabetically."
+    )
+    return Question("longest_span", question, sql, True)
+
+
+@template(weight=HARD_WEIGHT)
+def share_of_total(rng, domain, conn):
+    options = [(t, c, m) for t in domain.tables for c in t.by_role("category") for m in t.by_role("money")]
+    if not options:
+        return None
+    table, group, money = rng.choice(options)
+    sql = (
+        f"SELECT {group.name}, ROUND(100.0 * SUM({money.name}) / (SELECT SUM({money.name}) FROM {table.name}), 2) "
+        f"AS share FROM {table.name} GROUP BY {group.name} ORDER BY share DESC, {group.name}"
+    )
+    question = (
+        f"What share of the overall {_total(money)} of all {table.plural} comes from each {group.label}? Return the "
+        f"{group.label} and its percentage of the overall total rounded to 2 decimal places, from the largest share "
+        f"to the smallest, breaking ties by {group.label} alphabetically."
+    )
+    return Question("share_of_total", question, sql, True)
+
+
+@template(weight=HARD_WEIGHT)
+def above_group_average(rng, domain, conn):
+    options = [(t, c) for t in domain.tables if t.name_column() and _measures(t) for c in t.by_role("category")]
+    if not options:
+        return None
+    table, group = rng.choice(options)
+    measure, name = rng.choice(_measures(table)), table.name_column()
+    where = (
+        f"a.{measure.name} > (SELECT AVG(b.{measure.name}) FROM {table.name} b WHERE b.{group.name} = a.{group.name})"
+    )
+    condition = (
+        f"{table.plural} whose {measure.label} is above the average {measure.label} of {table.plural} with the "
+        f"same {group.label}"
+    )
+    if _rows(conn, f"SELECT COUNT(*) FROM {table.name} a WHERE {where}")[0][0] > MAX_LIST_ROWS:
+        sql = f"SELECT COUNT(*) FROM {table.name} a WHERE {where}"
+        return Question("above_group_average", f"How many {condition} are there?", sql, False)
+    sql = f"SELECT a.{name.name}, a.{group.name} FROM {table.name} a WHERE {where} ORDER BY a.{name.name}"
+    question = (
+        f"List the {condition}. Return the {name.label} and the {group.label}, ordered by {name.label} alphabetically."
+    )
+    return Question("above_group_average", question, sql, True)
+
+
+@template(weight=HARD_WEIGHT)
+def second_highest(rng, domain, conn):
+    options = [(t, c) for t in domain.tables if _measures(t) for c in t.by_role("category")]
+    if not options:
+        return None
+    table, group = rng.choice(options)
+    measure = rng.choice(_measures(table))
+    value = rng.choice(_existing(conn, table, group))
+    scope = f"FROM {table.name} WHERE {group.name} = '{value}'"
+    sql = f"SELECT ROUND((SELECT MAX({_value(measure)}) {scope} AND {measure.name} < (SELECT MAX({measure.name}) {scope})), 2)"
+    question = (
+        f"Among {table.plural} with {_a(group.label)} of '{value}', what is the second-highest distinct "
+        f"{_label(measure)}? If several share the highest value, give the next lower value. Round to 2 decimal "
+        f"places."
+    )
+    return Question("second_highest", question, sql, False)
+
+
+@template(weight=HARD_WEIGHT)
+def counts_by_year_pivot(rng, domain, conn):
+    options = [(t, c, d) for t in domain.tables for c in t.by_role("category") for d in t.by_role("date")]
+    if not options:
+        return None
+    table, group, date = rng.choice(options)
+    years = _years(conn, table, date)
+    if len(years) < 2:
+        return None
+    first, second = sorted(rng.sample(years, 2))
+    sql = (
+        f"SELECT {group.name}, SUM(CASE WHEN strftime('%Y', {date.name}) = '{first}' THEN 1 ELSE 0 END), "
+        f"SUM(CASE WHEN strftime('%Y', {date.name}) = '{second}' THEN 1 ELSE 0 END) FROM {table.name} GROUP BY {group.name} ORDER BY {group.name}"
+    )
+    question = (
+        f"For each {group.label} that appears among {table.plural}, how many {table.plural} have {_a(date.label)} in "
+        f"{first}, and how many in {second}? Return the {group.label}, the {first} count and the {second} count as "
+        f"three columns, ordered by {group.label} alphabetically, and show 0 where there are none."
+    )
+    return Question("counts_by_year_pivot", question, sql, True)
+
+
+@template(weight=HARD_WEIGHT)
+def filtered_join_total(rng, domain, conn):
+    options = [
+        (p, c, fk)
+        for p in domain.tables
+        for c, fk in domain.children(p.name)
+        if c.by_role("money") and p.by_role("category", "flag")
+    ]
+    if not options:
+        return None
+    parent, child, fk = rng.choice(options)
+    money = rng.choice(child.by_role("money"))
+    where, phrases = [], []
+    parent_column = rng.choice(parent.by_role("category", "flag"))
+    if parent_column.role == "flag":
+        where.append(f"p.{parent_column.name} = 1")
+        phrases.append(f"that belong to {parent.plural} that are {parent_column.label}")
+    else:
+        value = rng.choice(_existing(conn, parent, parent_column))
+        where.append(f"p.{parent_column.name} = '{value}'")
+        phrases.append(f"that belong to {parent.plural} with {_a(parent_column.label)} of '{value}'")
+    if child.by_role("category") and rng.random() < 0.7:
+        column = rng.choice(child.by_role("category"))
+        value = rng.choice(_existing(conn, child, column))
+        where.append(f"c.{column.name} = '{value}'")
+        phrases.append(f"have {_a(column.label)} of '{value}'")
+    if child.by_role("date") and rng.random() < 0.7:
+        date = rng.choice(child.by_role("date"))
+        year = rng.choice(_years(conn, child, date))
+        where.append(f"strftime('%Y', c.{date.name}) = '{year}'")
+        phrases.append(f"have {_a(date.label)} in {year}")
+    sql = (
+        f"SELECT ROUND(SUM(c.{money.name}) / 100.0, 2) FROM {child.name} c JOIN {parent.name} p "
+        f"ON c.{fk.name} = p.{parent.pk.name} WHERE {' AND '.join(where)}"
+    )
+    question = (
+        f"What is the {_total(money)} in dollars of {child.plural} {', '.join(phrases[:-1])}"
+        f"{' and ' if len(phrases) > 1 else ''}{phrases[-1]}? Round to 2 decimal places."
+    )
+    return Question("filtered_join_total", question, sql, False)
+
+
+@template(weight=HARD_WEIGHT)
+def first_activity_cohorts(rng, domain, conn):
+    options = [(p, c, fk) for p, c, fk in _parent_child_pairs(domain) if c.by_role("date")]
+    if not options:
+        return None
+    parent, child, fk = rng.choice(options)
+    date = rng.choice(child.by_role("date"))
+    sql = (
+        f"SELECT strftime('%Y', first) AS year, COUNT(*) FROM (SELECT MIN({date.name}) AS first FROM {child.name} "
+        f"WHERE {date.name} IS NOT NULL GROUP BY {fk.name}) GROUP BY year ORDER BY year"
+    )
+    question = (
+        f"Group {parent.plural} by the year of the earliest {date.label} among their {child.plural}. For each year, "
+        f"how many {parent.plural} have their earliest {date.label} in that year? Return the year as YYYY and the "
+        f"count, in chronological order, leaving out {parent.plural} with no {child.plural}."
+    )
+    return Question("first_activity_cohorts", question, sql, True)
+
+
+@template(weight=HARD_WEIGHT)
+def share_of_children_per_parent(rng, domain, conn):
+    options = [(p, c, fk) for p, c, fk in _parent_child_pairs(domain) if c.by_role("category")]
+    if not options:
+        return None
+    parent, child, fk = rng.choice(options)
+    column, name = rng.choice(child.by_role("category")), parent.name_column()
+    value = rng.choice(_existing(conn, child, column))
+    sql = (
+        f"SELECT p.{name.name}, ROUND(100.0 * SUM(c.{column.name} = '{value}') / COUNT(*), 2) AS pct "
+        f"FROM {parent.name} p JOIN {child.name} c ON c.{fk.name} = p.{parent.pk.name} GROUP BY p.{parent.pk.name} "
+        f"HAVING COUNT(*) >= 3 ORDER BY pct DESC, p.{name.name} LIMIT 5"
+    )
+    question = (
+        f"Among {parent.plural} with at least 3 {child.plural}, which 5 have the highest percentage of "
+        f"{child.plural} with {_a(column.label)} of '{value}'? Return the {name.label} and that percentage rounded "
+        f"to 2 decimal places, highest first, breaking ties by {name.label} alphabetically."
+    )
+    return Question("share_of_children_per_parent", question, sql, True)
+
+
 def generate_questions(
     domain: Domain, conn: sqlite3.Connection, rng: random.Random, count: int, max_attempts: int = 200
 ) -> list[Question]:
     """Up to `count` distinct questions whose reference query runs and returns a usable answer."""
     questions: dict[str, Question] = {}
     names = sorted(TEMPLATES)
+    weights = [WEIGHTS[n] for n in names]
     for _ in range(max_attempts):
         if len(questions) >= count:
             break
-        question = TEMPLATES[rng.choice(names)](rng, domain, conn)
+        question = TEMPLATES[rng.choices(names, weights)[0]](rng, domain, conn)
         if question is None or question.sql in questions:
             continue
         rows = _rows(conn, question.sql)
