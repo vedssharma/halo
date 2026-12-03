@@ -4,7 +4,7 @@ answers it."""
 
 import random
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import asdict, dataclass
 
 from text2sql.schema import Column, Domain, Table
@@ -870,12 +870,23 @@ def median_value(rng, domain, conn):
     return Question("median_value", question, sql, False)
 
 
+def hard_templates() -> frozenset[str]:
+    """The multi-step templates, registered with a weight above 1; training uses only these."""
+    return frozenset(name for name, weight in WEIGHTS.items() if weight > 1)
+
+
 def generate_questions(
-    domain: Domain, conn: sqlite3.Connection, rng: random.Random, count: int, max_attempts: int = 200
+    domain: Domain,
+    conn: sqlite3.Connection,
+    rng: random.Random,
+    count: int,
+    max_attempts: int = 200,
+    templates: Collection[str] | None = None,
 ) -> list[Question]:
-    """Up to `count` distinct questions whose reference query runs and returns a usable answer."""
+    """Up to `count` distinct questions whose reference query runs and returns a usable answer, drawn from
+    `templates` (all of them by default)."""
     questions: dict[str, Question] = {}
-    names = sorted(TEMPLATES)
+    names = sorted(TEMPLATES if templates is None else templates)
     weights = [WEIGHTS[n] for n in names]
     for _ in range(max_attempts):
         if len(questions) >= count:

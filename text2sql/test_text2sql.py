@@ -12,7 +12,7 @@ from text2sql import eval as text2sql_eval
 from text2sql.dataset import build_split, db_path_of
 from text2sql.dbgen import build_database, database_path
 from text2sql.domains import EVAL_DOMAINS, RETAIL, TRAIN_DOMAINS
-from text2sql.questions import TEMPLATES
+from text2sql.questions import TEMPLATES, hard_templates
 from text2sql.reward import extract_sql, results_match, score
 
 
@@ -47,6 +47,12 @@ def test_every_template_is_used_and_every_reference_scores_one():
 
 def test_eval_questions_are_rebuilt_identically():
     assert build_split("eval", 4, 5, 1_000_000) == build_split("eval", 4, 5, 1_000_000)
+
+
+def test_hard_only_split_uses_only_hard_templates():
+    rows = build_split("train", 16, 8, 0, templates=hard_templates())
+    assert {r["template"] for r in rows} == hard_templates()
+    assert build_split("eval", 4, 5, 1_000_000, templates=None) == build_split("eval", 4, 5, 1_000_000)
 
 
 def test_new_seeds_give_new_questions():
@@ -177,4 +183,5 @@ def test_eval_end_to_end(tmp_path, monkeypatch, wrong, expected):
     server.shutdown()
     summary = json.loads(out.read_text())
     assert summary["accuracy"] == expected
+    assert summary["accuracy_hard"] == expected
     assert summary["questions"] == len(rows)

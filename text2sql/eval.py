@@ -16,6 +16,7 @@ from pathlib import Path
 
 from text2sql.client import ChatClient, add_client_args
 from text2sql.dataset import DEFAULT_FIRST_SEED, build_split, db_path_of, read_questions
+from text2sql.questions import hard_templates
 from text2sql.reward import score
 
 logger = logging.getLogger(__name__)
@@ -51,12 +52,17 @@ def _accuracy(results: list[dict]) -> float:
 
 def summarize(results: list[dict], seeds: list[int]) -> dict:
     per_seed = [_accuracy([r for r in results if r["seed"] == s]) for s in seeds]
+    hard = hard_templates()
+    hard_per_seed = [_accuracy([r for r in results if r["seed"] == s and r.get("template") in hard]) for s in seeds]
     by = lambda key: {k: _accuracy(v) for k, v in sorted(_group(results, key).items())}  # noqa: E731
     tokens = [r["completion_tokens"] for r in results if r.get("completion_tokens")]
     return {
         "accuracy": round(statistics.mean(per_seed), 2),
         "accuracy_std": round(statistics.stdev(per_seed), 2) if len(per_seed) > 1 else 0.0,
         "accuracy_per_seed": dict(zip(map(str, seeds), per_seed, strict=True)),
+        "accuracy_hard": round(statistics.mean(hard_per_seed), 2),
+        "accuracy_hard_std": round(statistics.stdev(hard_per_seed), 2) if len(seeds) > 1 else 0.0,
+        "hard_questions": len({r["id"] for r in results if r.get("template") in hard}),
         "questions": len({r["id"] for r in results}),
         "by_template": by("template"),
         "by_domain": by("domain"),
@@ -105,7 +111,7 @@ def main() -> None:
     with open(args.out.with_suffix(".replies.jsonl"), "w") as f:
         for r in results:
             f.write(json.dumps(r) + "\n")
-    headline = ("model", "accuracy", "accuracy_std", "questions", "status", "truncated")
+    headline = ("model", "accuracy", "accuracy_std", "accuracy_hard", "hard_questions", "status", "truncated")
     logger.info(json.dumps({k: summary[k] for k in headline}, indent=2))
 
 
