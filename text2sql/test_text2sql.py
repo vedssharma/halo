@@ -12,6 +12,7 @@ from text2sql import eval as text2sql_eval
 from text2sql.dataset import build_split, db_path_of
 from text2sql.dbgen import build_database, database_path
 from text2sql.domains import EVAL_DOMAINS, RETAIL, TRAIN_DOMAINS
+from text2sql.prepare_training import prepare
 from text2sql.questions import TEMPLATES, hard_templates
 from text2sql.reward import extract_sql, results_match, score
 
@@ -185,3 +186,18 @@ def test_eval_end_to_end(tmp_path, monkeypatch, wrong, expected):
     assert summary["accuracy"] == expected
     assert summary["accuracy_hard"] == expected
     assert summary["questions"] == len(rows)
+
+
+def test_prepare_training_keeps_only_groups_with_something_to_teach():
+    def group(*pairs):
+        return {
+            "prompt": [{"role": "user", "content": "q"}],
+            "completions": [[{"role": "assistant", "content": c, "thinking": "t"}] for c, _ in pairs],
+            "rewards": [r for _, r in pairs],
+        }
+
+    row = prepare(group(("a", 1.0), ("b", 0.0), ("c<|message|>", 0.0)), "low")
+    assert row["rewards"] == [1.0, 0.0] and row["reasoning_effort"] == "low"
+    assert set(row) == {"prompt", "completions", "rewards", "reasoning_effort"}
+    assert prepare(group(("a", 1.0), ("b", 1.0)), "low") is None  # all right
+    assert prepare(group(("a", 1.0), ("<|start|>b", 0.0)), "low") is None  # only one clean completion left
