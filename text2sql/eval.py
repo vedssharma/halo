@@ -43,6 +43,9 @@ def _run_one(client: ChatClient, row: dict, seed: int) -> dict:
         "finish_reason": reply.finish_reason,
         "completion_tokens": reply.completion_tokens,
         "content": reply.content,
+        # the end of the reasoning shows how a reply that never answered went wrong
+        "reasoning_tail": (reply.reasoning or "")[-1500:],
+        "reasoning_chars": len(reply.reasoning or ""),
     }
 
 
