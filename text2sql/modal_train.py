@@ -34,6 +34,8 @@ CONFIG = Path(__file__).parent / "configs" / "offline-grpo-gptoss-20b-text2sql.y
 REMOTE_CONFIG = "/configs/offline-grpo-gptoss-20b-text2sql.yaml"
 VOLUME_ROOT = Path("/mnt/halo")
 DATA = VOLUME_ROOT / "data" / "text2sql" / "train-offline-grpo.jsonl"
+SMOKE_MINUTES = 40  # time limit for a run with --max-steps
+FULL_MINUTES = 120  # time limit for a full run; the smoke test predicts about 25 minutes
 MODEL = "unsloth/gpt-oss-20b-BF16"  # must match model_name_or_path in the config
 HF_ENV = {"HF_HOME": f"{VOLUME_ROOT}/hf", "HF_DATASETS_CACHE": f"{VOLUME_ROOT}/hf/datasets"}
 
@@ -122,8 +124,13 @@ def train(run_name: str, max_steps: int = 0) -> int:
         command += [f"--max_steps={max_steps}", f"--save_steps={max_steps}", f"--eval_steps={max_steps}"]
     os.chdir("/workspace")
     print(" ".join(command), flush=True)  # noqa: T201 - Modal streams stdout to the caller
+    # A run still going far past its expected length has hung; stop paying for 8 idle GPUs.
+    minutes = SMOKE_MINUTES if max_steps else FULL_MINUTES
     try:
-        return subprocess.run(command, check=False).returncode
+        return subprocess.run(command, check=False, timeout=minutes * 60).returncode
+    except subprocess.TimeoutExpired:
+        print(f"stopped after {minutes} minutes: the run should have finished by now", flush=True)  # noqa: T201
+        return 124
     finally:
         volume.commit()
 

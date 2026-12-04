@@ -69,7 +69,9 @@ logging_first_step: true
 report_to: none
 
 # --- Generation Callback ---
-num_eval_examples: 10
+# text2sql: off. In the smoke test it took 2 minutes of 8 GPUs per eval to write 10 samples; text2sql.eval scores
+# the trained model properly afterwards.
+generate_eval_examples: false
 
 # --- Data ---
 dataloader_num_workers: 2
