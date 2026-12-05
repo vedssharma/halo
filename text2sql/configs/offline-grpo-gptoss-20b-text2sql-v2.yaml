@@ -1,0 +1,93 @@
+# Offline GRPO v2: gpt-oss-20b on hard text-to-SQL questions, one 8x B200 node, EP=8, anchored to the base model.
+#
+# v1 (offline-grpo-gptoss-20b-text2sql.yaml, the recipe's hyperparameters) collapsed: 11.25% on the eval against
+# the base model's 87.33%, its reasoning degenerating into gibberish. The log-probs of the positive completions fell
+# from -0.43 to -1.63 over the run: with no KL term and the negative floor ramping to -3, pushing the wrong answers
+# down moved the whole distribution. v2 changes four things, each marked "v2".
+# Starts from Halo's examples/grpo/offline/gptoss/offline-grpo-gptoss-20b-gsm8k.yaml; the changes are marked "text2sql".
+#
+# Data: text2sql.collect sampled 8 completions per question from gpt-oss-20b at reasoning effort low, scored by
+# execution match; text2sql.prepare_training kept the 2,543 groups with both right and wrong completions.
+# Launch: text2sql/modal_train.py, which runs
+#   torchrun --nproc_per_node=8 scripts/training/grpo/offline.py <this config>
+# Blackwell only: attention is pinned to FA4, which the Hopper image does not carry.
+
+# --- Model ---
+model_name_or_path: unsloth/gpt-oss-20b-BF16
+attn_implementation: flash_attention_4
+model_init_kwargs:
+  output_router_logits: true
+moe_balancing: none
+# text2sql: keep the pretrained attention sinks live and frozen, the RL setting. The recipe's default neutralizes
+# them, which would train a model that differs from the one vLLM serves (with live sinks) at eval time.
+reset_sinks: false
+# text2sql: render with the same harmony template vLLM serves, so training sees the prompt the model is scored on.
+chat_template: jinja-templates/gpt-oss/gpt-oss-harmony.jinja
+force_chat_template: true
+
+# --- Parallelism (EP=8: one dispatch group, DP=8) ---
+expert_parallel_size: 8
+fp32_router: true
+
+# --- Dataset ---
+# text2sql: uploaded to the Modal Volume by `modal volume put` (see text2sql/modal_train.py).
+dataset:
+- /mnt/halo/data/text2sql/train-offline-grpo.jsonl
+test_size: 0.05
+# text2sql: every row carries "low", the effort the completions were sampled at, rendered as "Reasoning: low".
+reasoning_effort_field: reasoning_effort
+# text2sql: the file holds only mixed groups already; this guards against a future file that does not.
+drop_degenerate_groups: true
+
+# --- Offline GRPO Hyperparameters ---
+loss_type: dapo
+# v2: a k3 KL penalty to the run-start policy, scored once over the data before step 1, holds the model near the
+# base it was sampled from.
+kl_beta: 0.1
+# v2: a fixed floor: a negative token's log-prob stops getting pushed down once it is below -1 (v1 ramped -0.5 to -3).
+min_log_prob: -1.0
+
+# --- Training ---
+# 2,543 groups x 8 = 20,341 rows; 95% for training at 64 rows per step (8 GPUs x 1 x 8) is about 300 steps.
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+num_train_epochs: 1.0
+gradient_accumulation_steps: 8
+# v2: a fifth of v1's rate (the recipe's 5e-6 is the top of Halo's SFT full-FT band).
+learning_rate: 1.0e-06
+weight_decay: 0.01
+lr_scheduler_type: cosine
+warmup_steps: 10
+
+# --- Sequence Lengths ---
+# text2sql: measured on the data with gpt-oss's tokenizer: prompts at most 525 tokens and completions (reasoning
+# plus answer) at most 1,348, so these caps leave room for the template's header and cut nothing.
+max_prompt_length: 768
+max_completion_length: 1536
+
+# --- Output ---
+output_dir: /mnt/halo/checkpoints/offline-grpo-gptoss-20b-text2sql-v2
+# v2: keep a checkpoint every 50 steps (about 42 GB each on the Volume) to score the trajectory and pick the best.
+save_steps: 50
+eval_strategy: steps
+eval_steps: 50
+save_total_limit: null
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: none
+
+# --- Generation Callback ---
+# text2sql: off. In the smoke test it took 2 minutes of 8 GPUs per eval to write 10 samples; text2sql.eval scores
+# the trained model properly afterwards.
+generate_eval_examples: false
+
+# --- Data ---
+dataloader_num_workers: 2
+remove_unused_columns: false
+dataloader_drop_last: true
+
+# --- PEFT ---
+use_peft: false
