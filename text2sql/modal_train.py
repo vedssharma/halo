@@ -14,7 +14,7 @@ Then, cheapest first:
     modal run text2sql/modal_train.py::download_model             # CPU only: model weights onto the Volume
     modal run text2sql/modal_train.py::check                      # CPU only: are the data and weights there?
     modal run text2sql/modal_train.py --run-name smoke --max-steps 3   # 8x B200 for a few minutes
-    modal run text2sql/modal_train.py --run-name v2               # the full run, about 300 steps
+    modal run text2sql/modal_train.py --run-name v3               # the full run, about 300 steps
     modal run text2sql/modal_train.py --run-name v1 --config offline-grpo-gptoss-20b-text2sql.yaml  # v1, collapsed
 
 `--config` names a file in text2sql/configs (the anchored v2 config by default). A full run stops itself, keeping the
@@ -40,12 +40,12 @@ import modal
 HALO_IMAGE = "public.ecr.aws/whitecircle/halo:blackwell-1.3.0"
 CONFIGS = Path(__file__).parent / "configs"
 REMOTE_CONFIGS = Path("/configs")
-DEFAULT_CONFIG = "offline-grpo-gptoss-20b-text2sql-v2.yaml"
+DEFAULT_CONFIG = "offline-grpo-gptoss-20b-text2sql-v3.yaml"
 VOLUME_ROOT = Path("/mnt/halo")
 DATA = VOLUME_ROOT / "data" / "text2sql" / "train-offline-grpo.jsonl"
 SMOKE_MINUTES = 40  # time limit for a run with --max-steps
 FULL_MINUTES = 120  # time limit for a full run; v1 took 20 minutes
-DRIFT = 0.25  # stop when the positive completions' mean log-prob falls this far (v1: -0.43 to -0.65 by step 26)
+DRIFT = 0.05  # stop when the positive completions' mean log-prob falls this far; v2 fell 0.066 by step 100 at 57%
 _POSITIVE_LOGPS = re.compile(r"'positive/logps_mean': '(-?[0-9.]+(?:e-?[0-9]+)?)'")
 MODEL = "unsloth/gpt-oss-20b-BF16"  # must match model_name_or_path in the config
 HF_ENV = {"HF_HOME": f"{VOLUME_ROOT}/hf", "HF_DATASETS_CACHE": f"{VOLUME_ROOT}/hf/datasets"}
