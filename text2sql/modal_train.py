@@ -17,7 +17,9 @@ Then, cheapest first:
     modal run text2sql/modal_train.py --run-name v3               # the full run, about 300 steps
     modal run text2sql/modal_train.py --run-name v1 --config offline-grpo-gptoss-20b-text2sql.yaml  # v1, collapsed
 
-`--config` names a file in text2sql/configs (the anchored v2 config by default). A full run stops itself, keeping the
+`--config` names a file in text2sql/configs (the v3 offline-GRPO config by default); an sft-*.yaml config trains with
+Halo's SFT script. Upload a config's dataset first, e.g.
+`modal volume put halo-runs data/text2sql/train-sft.jsonl /data/text2sql/train-sft.jsonl`. A full run stops itself, keeping the
 checkpoints saved so far, if the mean log-prob of the positive completions over the last 20 steps falls more than
 DRIFT below its first 10 steps: the warning sign that preceded v1's collapse.
 
@@ -141,16 +143,21 @@ class _CollapseGuard:
 def train(run_name: str, config: str = DEFAULT_CONFIG, max_steps: int = 0) -> int:
     for subdir in ("hf/datasets", "tmp", "checkpoints"):
         (VOLUME_ROOT / subdir).mkdir(parents=True, exist_ok=True)
-    if not DATA.exists():
-        raise SystemExit(f"{DATA} is not on the Volume: upload it before starting GPUs")
     if not (REMOTE_CONFIGS / config).exists():
         raise SystemExit(f"no config {config} in text2sql/configs")
+    import yaml  # noqa: PLC0415 - in the Halo image, not needed locally
+
+    for dataset in yaml.safe_load((REMOTE_CONFIGS / config).read_text())["dataset"]:
+        if not Path(dataset).exists():
+            raise SystemExit(f"{dataset} is not on the Volume: upload it before starting GPUs")
+    # sft-*.yaml configs train with Halo's SFT script; the others are offline GRPO.
+    script = "scripts/training/sft.py" if config.startswith("sft-") else "scripts/training/grpo/offline.py"
 
     output_dir = VOLUME_ROOT / "checkpoints" / run_name
     command = [
         "torchrun",
         "--nproc_per_node=8",
-        "scripts/training/grpo/offline.py",
+        script,
         str(REMOTE_CONFIGS / config),
         f"--output_dir={output_dir}",
     ]

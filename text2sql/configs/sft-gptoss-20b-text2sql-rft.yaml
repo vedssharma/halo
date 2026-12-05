@@ -1,0 +1,58 @@
+# SFT (rejection-sampling fine-tuning): gpt-oss-20b on its own correct answers to hard text-to-SQL questions, one 8x
+# B200 node, EP=8. Starts from Halo's examples/sft/gptoss/gptoss-20b-multinode-ep.yaml (one node, our data); the
+# changes are marked "text2sql".
+#
+# Why SFT: three offline-GRPO runs (v1-v3) on the same completions all lowered accuracy (base 87.25%, seed 0; v3 82.0%
+# at step 50), and the push down on wrong completions was the one thing they shared. This trains on right answers only.
+# Data: text2sql.prepare_sft, 7,323 conversations (up to 2 correct answers per question the model can miss, 1 per
+# question it always solves).
+
+# --- Model ---
+model_name_or_path: unsloth/gpt-oss-20b-BF16  # text2sql: the BF16 weights already on the Volume
+attn_implementation: flash_attention_4
+model_init_kwargs:
+  output_router_logits: true
+  router_aux_loss_coef: 0.001  # the hub config ships 0.9, which would dominate the loss
+# text2sql: keep the attention sinks live and frozen, as vLLM serves them (SFT's default neutralizes them).
+reset_sinks: false
+
+# --- Parallelism (EP=8 on one node) ---
+expert_parallel_size: 8
+fp32_router: true
+
+# --- Dataset ---
+dataset:
+- /mnt/halo/data/text2sql/train-sft.jsonl
+test_size: 0.02
+conversation_field: messages
+reasoning_effort_field: reasoning_effort  # text2sql: renders "Reasoning: low", the effort the answers were sampled at
+# text2sql: the harmony template vLLM serves. It renders the last assistant turn's reasoning as an analysis segment and
+# its answer as the final channel; this marker trains the final channel (the SQL) with the reasoning as context.
+# Halo 1.3.0 ends a span only at <|return|> or <|call|>, so a <|start|>assistant marker would train no more here.
+chat_template: jinja-templates/gpt-oss/gpt-oss-harmony.jinja
+force_chat_template: true
+assistant_message_template: <|start|>assistant<|channel|>final<|message|>
+log_decoded_samples: true
+
+# --- Training ---
+# 7,323 x 0.98 rows at 64 per step (8 GPUs x 1 x 8) is about 112 steps.
+packing: false
+max_length: 2560  # text2sql: prompts at most 525 tokens, completions at most 1,348; longer rows would be dropped
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 8
+gradient_checkpointing: false
+num_train_epochs: 1.0
+learning_rate: 2.0e-06  # text2sql: below the recipe's 5e-6, since the base model already answers 87% right
+lr_scheduler_type: cosine
+warmup_steps: 10
+
+# --- Output ---
+output_dir: /mnt/halo/checkpoints/sft-gptoss-20b-text2sql-rft
+save_steps: 40
+eval_strategy: steps
+eval_steps: 40
+save_total_limit: null
+save_only_model: true
+logging_steps: 1
+report_to: none
