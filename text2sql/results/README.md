@@ -32,3 +32,11 @@ peak_month 100 -> 96.30, filtered_join_total 100 -> 97.62, average_total_includi
 `quantile_norm` (Halo's default) group advantages do not sum to zero on binary rewards: a group with 7 of 8 right
 sums to -0.43, and 87% of the training groups summed negative (-806 over the dataset). `z_norm` fixes the sign, yet v3
 still degraded. The 3-step smoke checkpoint scored 90.00 (seed 0), so checkpoint export and serving are sound.
+
+## Rerun with the submission's eval command
+
+`python3 -m text2sql.serve_eval` (the command in `competition/submission.yaml`), run again on Modal through
+`modal_eval.py` on the same two models and seeds: base 85.42 ± 1.61 (seeds 84.75 / 84.25 / 87.25), fine-tuned
+94.00 ± 1.80 (92.00 / 95.50 / 94.50); hard questions 81.19 against 92.79; execution errors 82 against 30. Seeded
+sampling under concurrent batching is not bit-exact, so the same seeds give different per-seed scores. Each run took
+5.4 and 5.3 minutes on one B200 with the weights cached (`repro-*.json`). Training and eval logs are in `logs/`.

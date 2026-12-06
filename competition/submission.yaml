@@ -28,13 +28,24 @@ track: "ft-gpt-oss"
 # Best-use tracks this project also enters, one per partner platform you used:
 #   modal, baseten, nebius (Token Factory), openrouter, firecrawl, lovable, white-circle
 # They aren't separate projects. Each is judged on its own.
-partner_tracks: []
+partner_tracks: ["modal", "openrouter"]
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: ""
+title: "Fine-tuning gpt-oss-20b on its own correct SQL lifts held-out text-to-SQL accuracy from 87.33% to 93.25%"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: ""
+description: >-
+  gpt-oss-20b answers natural-language questions about a SQLite database with one SQL query, scored by executing it
+  against the reference query (text2sql/, new: domains, seeded databases, 34 question templates, reward, eval). I
+  sampled 8 low-effort answers from the base model through OpenRouter for 4,800 questions from the 19 hardest
+  templates, kept only the correct ones (up to 2 per question it sometimes misses, 1 per question it always solves:
+  7,323 conversations, text2sql/prepare_sft.py), and fine-tuned on them with Halo's SFT trainer on one 8x B200 node
+  (EP=8, FA4, live frozen attention sinks, loss on the final channel only;
+  text2sql/configs/sft-gptoss-20b-text2sql-rft.yaml). Rejection-sampling fine-tuning, not RL: three offline-GRPO runs
+  on the same completions all lowered accuracy (results in text2sql/results/README.md). On 400 held-out questions from
+  4 domains training never saw, the final checkpoint scores 93.25% against the base model's 87.33% (3 sampling seeds
+  each, same vLLM server), 91.67% against 84.01% on the hard questions, and its queries fail to run 36 times in 1,200
+  replies against 79.
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -54,11 +65,11 @@ base_commit: "37fee13fca39a47b7ee4d3b357ec468f66b514ff"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
+  command: "python3 -m text2sql.serve_eval --model MODEL --out /tmp/text2sql-eval/scores.json"       # ONE command that reproduces your result
   config: ""        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: null     # how long the command takes on that hardware
+  hardware: "B200"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  minutes: 5.4     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -68,18 +79,42 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: ""        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: ""
-  baseline: null    # headline number WITHOUT your change (base commit, or the base model)
-  value: null       # the same WITH it
-  repeats: null     # how many times you measured each side. At least 3.
-  seed: null
-  conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
+  metric: "execution-match accuracy on 400 held-out text-to-SQL questions"        # what you measured, for example "tokens per second per GPU" or "task success"
+  unit: "%"
+  baseline: 87.33    # headline number WITHOUT your change (base commit, or the base model)
+  value: 93.25       # the same WITH it
+  repeats: 3     # how many times you measured each side. At least 3.
+  seed: 42
+  conditions: >-
+    Mean over sampling seeds 0, 1 and 2 (one pass of all 400 questions each). Both models served by text2sql.serve_eval
+    in Halo's image public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0 on one B200: harmony template
+    (jinja-templates/gpt-oss/gpt-oss-harmony.jinja), Halo's gpt-oss reasoning parser, reasoning effort low,
+    temperature 1.0, max_tokens 4096. Base model unsloth/gpt-oss-20b-BF16 (the BF16 copy of openai/gpt-oss-20b that
+    training started from); trained model the final checkpoint, step 113 of 113, chosen before any checkpoint was
+    scored. Questions from eval database seeds of 4 domains (car_rental, events, real_estate, streaming) that no
+    training question uses; 296 of the 400 come from the hard templates. result.seed is the training seed
+    (Transformers' default; the config sets none). Seeded sampling under concurrent batching is not bit-exact: a
+    rerun of run.command on both models gave 85.42 and 94.0 (the "rerun" points). run.minutes is that rerun's wall
+    time on one B200 with the weights already in the HF cache, the download not included.    # anything else that fixes the measurement: batch size, context length, sampling settings
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points: []        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  points:        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+    - {label: "accuracy, sampling seed 0 (%)", baseline: 87.25, value: 94.0}
+    - {label: "accuracy, sampling seed 1 (%)", baseline: 88.75, value: 92.25}
+    - {label: "accuracy, sampling seed 2 (%)", baseline: 86.0, value: 93.5}
+    - {label: "accuracy on the 296 hard questions, 3 seeds (%)", baseline: 84.01, value: 91.67}
+    - {label: "accuracy, car_rental domain, 3 seeds (%)", baseline: 86.0, value: 93.33}
+    - {label: "accuracy, events domain, 3 seeds (%)", baseline: 89.0, value: 93.33}
+    - {label: "accuracy, real_estate domain, 3 seeds (%)", baseline: 87.0, value: 93.0}
+    - {label: "accuracy, streaming domain, 3 seeds (%)", baseline: 87.33, value: 93.33}
+    - {label: "replies whose SQL fails to execute, of 1,200", baseline: 79, value: 36}
+    - {label: "replies with a wrong result, of 1,200", baseline: 73, value: 45}
+    - {label: "mean completion tokens", baseline: 218.5, value: 308.1}
+    - {label: "rerun with run.command, accuracy, 3 seeds (%)", baseline: 85.42, value: 94.0}
+    - {label: "rerun with run.command, accuracy on the 296 hard questions, 3 seeds (%)", baseline: 81.19, value: 92.79}
+    - {label: "rerun with run.command, replies whose SQL fails to execute, of 1,200", baseline: 82, value: 30}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -104,13 +139,13 @@ optimization:
 finetune:
   checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
-  recipe: ""            # path of the Halo config you trained with
-  command: ""           # the training command you ran. Its seed goes in result.seed.
+  recipe: "text2sql/configs/sft-gptoss-20b-text2sql-rft.yaml"            # path of the Halo config you trained with
+  command: "MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run text2sql/modal_train.py --run-name rft --config sft-gptoss-20b-text2sql-rft.yaml"           # the training command you ran. Its seed goes in result.seed.
   dataset: ""           # where your FULL training dataset is, on HuggingFace
-  dataset_code: ""      # path of the code that generated it
-  generated_with: []    # models that generated the data, each as "<service>: <model>"
-  eval_command: ""      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: ""         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
+  dataset_code: "text2sql/prepare_sft.py"      # path of the code that generated it
+  generated_with: ["openrouter: openai/gpt-oss-20b"]    # models that generated the data, each as "<service>: <model>"
+  eval_command: "python3 -m text2sql.serve_eval --model MODEL --out /tmp/text2sql-eval/scores.json"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
+  eval_data: "text2sql/dataset.py, eval split: 400 questions over 40 seeded SQLite databases in 4 held-out domains, rebuilt by the eval command"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
@@ -120,7 +155,11 @@ finetune:
 # Every platform you list must also be in the "Platforms used" section of your writeup: what ran where, how
 # much, and why. A platform you don't disclose there can't count toward its partner's track.
 partner:
-  used: ""          # which partner platforms you used, and for what
+  used: >-
+    Modal: every GPU job. Training on one 8x B200 node in Halo's blackwell-1.3.0 image (a 3-step smoke test, three
+    offline-GRPO runs and the SFT run, text2sql/modal_train.py) and every eval on one B200 in Halo's vLLM image
+    (text2sql/modal_eval.py), with the model, data, checkpoints and results on a Modal Volume. OpenRouter: sampling the
+    training data (8 answers from openai/gpt-oss-20b for each of 4,800 questions) and the first base-model evals.          # which partner platforms you used, and for what
   url: ""           # where to look at what you built, for example a demo
   video: ""
 
@@ -155,10 +194,25 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
-artifacts: []       # paths with logs, traces or profiles
-agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+artifacts:
+  - text2sql/results       # paths with logs, traces or profiles
+agents:
+  - {name: "Claude Code", model: "claude-opus-5-5"}          # coding agents used: - {name: "Claude Code", model: "..."}
+notes: >-
+  The reported checkpoint is the final one, chosen before scoring. Step 40 of the same run scored 94.58 +/- 0.76 on
+  the same three seeds (text2sql/results/rft-c40.json); it is not the result, since picking it would select on the eval
+  set. Offline GRPO first: Halo's gpt-oss recipe collapsed the model to 11.25%, and two anchored retries (KL 0.1, lower
+  learning rate, then z_norm advantages) still fell below the base. With binary rewards, quantile_norm (Halo's default
+  advantage method) gives groups whose advantages do not sum to zero: a group with 7 of 8 right sums to -0.43, and 87%
+  of these training groups summed negative. text2sql/modal_train.py stops a run whose positive completions' mean
+  log-prob drifts down, the sign that preceded each collapse.           # free form: anything else the judges should know
+limitations: >-
+  One task family: synthetic SQLite schemas from 12 domains and 34 question templates, so the held-out domains are new
+  but the question shapes are not. Measured at reasoning effort low only. Three templates got worse:
+  year_over_year_change 100 -> 76.67, rolling_average 85.19 -> 74.07, best_in_each_group 96.67 -> 86.67. Answers are
+  about 41% longer (308.1 against 218.5 mean completion tokens). Only the final channel was trained; the reasoning
+  shifts only through it. I ran no general-capability check outside text-to-SQL, and compared with
+  unsloth/gpt-oss-20b-BF16, not with the MXFP4 release openai/gpt-oss-20b.     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
