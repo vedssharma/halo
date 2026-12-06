@@ -51,11 +51,13 @@ points. The rerun rows come from the reproduce command itself.
 ## How to reproduce
 
 ```bash
-python3 -m text2sql.serve_eval --model MODEL --out /tmp/text2sql-eval/scores.json
+python3 -m text2sql.serve_eval --model vedssharma/gpt-oss-20b-text2sql-rft --out /tmp/text2sql-eval/sft.json
 ```
 
-Run it from the repository root in Halo's vLLM image on one GPU (measured on B200). Use `unsloth/gpt-oss-20b-BF16` as
-MODEL for the base model, or the fine-tuned checkpoint. The command rebuilds the eval questions and databases from seeds,
+Run it from the repository root in Halo's vLLM image on one GPU (measured on B200). For the base model, pass
+`--model unsloth/gpt-oss-20b-BF16`. The fine-tuned model is
+[vedssharma/gpt-oss-20b-text2sql-rft](https://huggingface.co/vedssharma/gpt-oss-20b-text2sql-rft), and its training
+data is [vedssharma/halo-text2sql-rft](https://huggingface.co/datasets/vedssharma/halo-text2sql-rft). The command rebuilds the eval questions and databases from seeds,
 needs no token, and writes outside the repository. It took 5.4 minutes with the weights already cached, not counting the download. Training ran with
 `modal run text2sql/modal_train.py --run-name rft --config sft-gptoss-20b-text2sql-rft.yaml`, which runs Halo's
 `scripts/training/sft.py` with that config under `torchrun` on 8 B200s.
