@@ -141,7 +141,7 @@ finetune:
                         # make it public for your final submission.
   recipe: "text2sql/configs/sft-gptoss-20b-text2sql-rft.yaml"            # path of the Halo config you trained with
   command: "MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run text2sql/modal_train.py --run-name rft --config sft-gptoss-20b-text2sql-rft.yaml"           # the training command you ran. Its seed goes in result.seed.
-  dataset: ""           # where your FULL training dataset is, on HuggingFace
+  dataset: "https://huggingface.co/datasets/vedssharma/halo-text2sql-rft"           # where your FULL training dataset is, on HuggingFace
   dataset_code: "text2sql/prepare_sft.py"      # path of the code that generated it
   generated_with: ["openrouter: openai/gpt-oss-20b"]    # models that generated the data, each as "<service>: <model>"
   eval_command: "python3 -m text2sql.serve_eval --model MODEL --out /tmp/text2sql-eval/scores.json"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
