@@ -62,8 +62,13 @@ needs no token, and writes outside the repository. It took 5.4 minutes with the 
 
 ## What it builds on
 
-Halo 1.3.0 and its gpt-oss SFT recipe (`examples/sft/gptoss/`), the harmony template, and its vLLM image. The model is
-openai/gpt-oss-20b in Unsloth's BF16 copy, unsloth/gpt-oss-20b-BF16. Everything under `text2sql/` is new.
+- Halo's gpt-oss-20b SFT recipe, `examples/sft/gptoss/gptoss-20b-multinode-ep.yaml`
+  ([whitecircle/halo](https://github.com/whitecircle/halo)). It is the starting point of
+  `text2sql/configs/sft-gptoss-20b-text2sql-rft.yaml`, whose comments mark each change.
+- [unsloth/gpt-oss-20b-BF16](https://huggingface.co/unsloth/gpt-oss-20b-BF16), Unsloth's BF16 copy of
+  openai/gpt-oss-20b. It holds the weights that were trained and the base model that was measured.
+
+Everything under `text2sql/` is new.
 
 ## Limits
 
