@@ -187,7 +187,7 @@ final_review: false
 #   3. Upload the archive to a Hugging Face repository, public by your final submission, and list its
 #      https://huggingface.co/ address here. An archive under 10 MB can be committed instead: list its path,
 #      for example trajectories.tar.gz.
-trajectories: []
+trajectories: ["trajectories.tar.gz"]
 builds_on:       # anyone else's published work you reused. You only get credit for what you add on top.
   - "Halo's gpt-oss-20b SFT recipe, examples/sft/gptoss/gptoss-20b-multinode-ep.yaml (https://github.com/whitecircle/halo), the starting point of text2sql/configs/sft-gptoss-20b-text2sql-rft.yaml"
   - "unsloth/gpt-oss-20b-BF16 (https://huggingface.co/unsloth/gpt-oss-20b-BF16), Unsloth's BF16 copy of openai/gpt-oss-20b: the weights trained and the base model measured"
