@@ -40,3 +40,10 @@ still degraded. The 3-step smoke checkpoint scored 90.00 (seed 0), so checkpoint
 94.00 ± 1.80 (92.00 / 95.50 / 94.50); hard questions 81.19 against 92.79; execution errors 82 against 30. Seeded
 sampling under concurrent batching is not bit-exact, so the same seeds give different per-seed scores. Each run took
 5.4 and 5.3 minutes on one B200 with the weights cached (`repro-*.json`). Training and eval logs are in `logs/`.
+
+## From the public Hub copy
+
+The same command on `vedssharma/gpt-oss-20b-text2sql-rft`, downloaded from the Hub without a token after the repo was
+made public: 94.33 ± 0.52 (seeds 94.50 / 93.75 / 94.75), hard questions 92.90 ± 0.89, execution errors 28, no
+truncations. 8.2 minutes on one B200, including 2.6 minutes to download the weights (`public-hub.json`,
+`logs/eval-public-hub.log`).
